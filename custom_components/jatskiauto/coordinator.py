@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from datetime import timedelta
+from dataclasses import asdict, dataclass
+from datetime import datetime, timedelta
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_API_KEY
@@ -13,11 +13,12 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
 from .api import CannotConnect, InvalidAuth, PaikannuspalveluClient, Stop
-from .const import CONF_ROUTE_FILE, CONF_ROUTE_ID, CONF_STOP_INDEX, CONF_STOP_NAME, DOMAIN, SCHEDULE_TZ
+from .const import CONF_ROUTE_FILE, CONF_ROUTE_ID, CONF_STOP_INDEX, CONF_STOP_NAME, DOMAIN, OFF_SEASON_MONTHS, SCHEDULE_TZ
 from .stops import resolve_stop_index
 
 if TYPE_CHECKING:
@@ -27,6 +28,28 @@ _LOGGER = logging.getLogger(__name__)
 
 # Schedules are published for the season and change rarely.
 ROUTE_REFRESH = timedelta(hours=12)
+# After a failed fetch, try again sooner; the last good schedule is used meanwhile.
+ROUTE_RETRY = timedelta(minutes=30)
+# During the winter break the API does not answer: ask rarely and do not raise a notice.
+ROUTE_RETRY_OFF_SEASON = timedelta(hours=6)
+# Only a long outage is worth a repair notice; short ones fix themselves.
+API_DOWN_NOTICE_AFTER = timedelta(hours=24)
+
+
+def in_off_season(now: datetime) -> bool:
+    return now.astimezone(SCHEDULE_TZ).month in OFF_SEASON_MONTHS
+
+
+def season_start(now: datetime) -> datetime:
+    """The first moment after now that is not in the off season (Finnish time)."""
+    day = now.astimezone(SCHEDULE_TZ).replace(hour=0, minute=0, second=0, microsecond=0)
+    while day.month in OFF_SEASON_MONTHS or day <= now:
+        day = (day.replace(day=1) + timedelta(days=32)).replace(day=1)
+    return day
+
+
+def route_cache_key(entry_id: str) -> str:
+    return f"{DOMAIN}.route.{entry_id}"
 
 type JatskiautoConfigEntry = ConfigEntry[JatskiautoRuntimeData]
 
@@ -60,8 +83,79 @@ class RouteDataCoordinator(DataUpdateCoordinator[RouteData]):
     def __init__(self, hass: HomeAssistant, entry: JatskiautoConfigEntry, client: PaikannuspalveluClient) -> None:
         super().__init__(hass, _LOGGER, config_entry=entry, name=f"{DOMAIN} route", update_interval=ROUTE_REFRESH)
         self.client = client
+        self._cache: Store[dict[str, Any]] = Store(hass, 1, route_cache_key(entry.entry_id))
+        self.fetched_at: datetime | None = None
+        self._failing_since: datetime | None = None
+
+    async def async_restore_cache(self) -> None:
+        """Start from the last good schedule, so a failing API does not block setup.
+
+        A broken or foreign cache is treated as missing.
+        """
+        cached = await self._cache.async_load()
+        if not isinstance(cached, dict):
+            return
+        try:
+            if cached.get("failing_since"):
+                self._failing_since = datetime.fromisoformat(cached["failing_since"])
+            if cached.get("stops"):
+                stops = [Stop(**s) for s in cached["stops"]]
+                data = RouteData(stops, int(cached["stop_index"]))
+                fetched_at = datetime.fromisoformat(cached["fetched_at"])
+            else:
+                return
+        except (KeyError, TypeError, ValueError):
+            self._failing_since = None
+            return
+        self.data, self.fetched_at = data, fetched_at
+
+    def _save_cache(self) -> None:
+        snapshot: dict[str, Any] = {"failing_since": self._failing_since.isoformat() if self._failing_since else None}
+        if self.data is not None and self.fetched_at is not None:
+            snapshot.update(
+                fetched_at=self.fetched_at.isoformat(),
+                stop_index=self.data.stop_index,
+                stops=[asdict(s) for s in self.data.stops],
+            )
+        self._cache.async_delay_save(lambda: snapshot, 5)
 
     async def _async_update_data(self) -> RouteData:
+        issue_id = f"api_unavailable_{self.config_entry.entry_id}"
+        try:
+            data = await self._fetch()
+        except UpdateFailed:
+            now = dt_util.utcnow()
+            if in_off_season(now):
+                # The winter break is not an outage: forget any outage clock and notice.
+                self._failing_since = None
+                self.update_interval = ROUTE_RETRY_OFF_SEASON
+                ir.async_delete_issue(self.hass, DOMAIN, issue_id)
+                self._save_cache()
+                raise
+            if self._failing_since is None:
+                self._failing_since = now
+                self._save_cache()  # the outage clock survives restarts
+            self.update_interval = ROUTE_RETRY
+            if now - self._failing_since >= API_DOWN_NOTICE_AFTER:
+                ir.async_create_issue(
+                    self.hass,
+                    DOMAIN,
+                    issue_id,
+                    is_fixable=False,
+                    severity=ir.IssueSeverity.WARNING,
+                    translation_key="api_unavailable",
+                    translation_placeholders={"since": dt_util.as_local(self._failing_since).strftime("%Y-%m-%d %H:%M")},
+                )
+            raise
+        self._failing_since = None
+        self.update_interval = ROUTE_REFRESH
+        ir.async_delete_issue(self.hass, DOMAIN, issue_id)
+        self.fetched_at = dt_util.utcnow()
+        self.data = data
+        self._save_cache()
+        return data
+
+    async def _fetch(self) -> RouteData:
         entry = self.config_entry
         today = dt_util.now(SCHEDULE_TZ).date()
         try:
@@ -76,6 +170,9 @@ class RouteDataCoordinator(DataUpdateCoordinator[RouteData]):
             raise ConfigEntryAuthFailed from err
         except CannotConnect as err:
             raise UpdateFailed(str(err)) from err
+        if not stops:
+            # An empty route is not a schedule: keep the last good one and retry.
+            raise UpdateFailed("route returned no stops")
 
         index = resolve_stop_index(stops, entry.data[CONF_STOP_INDEX], entry.data[CONF_STOP_NAME])
         issue_id = f"stop_missing_{entry.entry_id}"

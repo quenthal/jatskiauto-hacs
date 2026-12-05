@@ -7,7 +7,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.storage import Store
 
 from .const import CONF_ROUTE_FILE
-from .coordinator import JatskiautoConfigEntry, JatskiautoRuntimeData, RouteDataCoordinator, create_client
+from .coordinator import JatskiautoConfigEntry, JatskiautoRuntimeData, RouteDataCoordinator, create_client, route_cache_key
 from .feed import acquire_feed, release_feed
 from .geometry import async_fetch_geometry, async_load_geometry, stops_signature
 from .live import LiveCoordinator, visit_store_key
@@ -19,7 +19,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: JatskiautoConfigEntry) -
     """Set up one followed stop."""
     client = create_client(hass, entry)
     route = RouteDataCoordinator(hass, entry, client)
-    await route.async_config_entry_first_refresh()
+    # Never block setup on the API: use the last good schedule, retry in the background.
+    await route.async_restore_cache()
+    await route.async_refresh()
     data_key = entry.data[CONF_API_KEY]
     feed = acquire_feed(hass, data_key, client)
     entry.async_on_unload(lambda: release_feed(hass, data_key))
@@ -31,6 +33,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: JatskiautoConfigEntry) -
     fetched_for: set[str] = set()
 
     async def _ensure_geometry() -> None:
+        if route.data is None:
+            return
         stops = route.data.stops
         signature = stops_signature(stops)
         if signature in fetched_for or len(stops) < 2:
@@ -65,3 +69,4 @@ async def async_unload_entry(hass: HomeAssistant, entry: JatskiautoConfigEntry) 
 async def async_remove_entry(hass: HomeAssistant, entry: JatskiautoConfigEntry) -> None:
     """Forget the stored visit state of a removed entry."""
     await Store(hass, 1, visit_store_key(entry.entry_id)).async_remove()
+    await Store(hass, 1, route_cache_key(entry.entry_id)).async_remove()

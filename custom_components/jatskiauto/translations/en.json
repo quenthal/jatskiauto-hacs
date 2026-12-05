@@ -79,6 +79,7 @@
       "status": {
         "name": "Status",
         "state": {
+          "off_season": "Winter break",
           "no_visits": "No upcoming visits",
           "scheduled": "Scheduled",
           "searching": "Looking for the truck",
@@ -135,6 +136,10 @@
     "stop_missing": {
       "title": "Followed ice-cream truck stop not found",
       "description": "The stop {stop} is no longer on route {route}; the route may have changed for the new season. Remove this Jätskiauto entry and add it again with the new stop."
+    },
+    "api_unavailable": {
+      "title": "Paikannuspalvelu API not answering",
+      "description": "Schedules for this stop could not be fetched since {since}. The last fetched schedule is used meanwhile and the integration keeps trying. If this goes on, the API or the data key may have changed."
     }
   }
 }

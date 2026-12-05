@@ -44,7 +44,7 @@ Options: notification lead time, live tracking window around the scheduled time,
 | Entity | Description |
 |---|---|
 | Next scheduled visit | Next published visit at the stop. |
-| Status | `scheduled`, `searching`, `on_route`, `approaching_2_stops`, `approaching_1_stop`, `arrived`, `passed`, `stale`, `no_visits`. Attributes: scheduled time, tracking window, lateness, vehicle. |
+| Status | `off_season`, `scheduled`, `searching`, `on_route`, `approaching_2_stops`, `approaching_1_stop`, `arrived`, `passed`, `stale`, `no_visits`. Attributes: scheduled time, tracking window, lateness, vehicle. |
 | Arrival estimate | Most likely arrival time. |
 | Earliest arrival | Earliest plausible arrival; notifications use this. |
 | Stops remaining | Stops before the truck reaches yours. |
@@ -60,6 +60,7 @@ Options: notification lead time, live tracking window around the scheduled time,
 - The arrival estimate follows the truck's pace today (minutes per stop, selling included), not the schedule, because the truck is often late and rarely catches up. Before the truck is found, the schedule is used.
 - The road line between stops is fetched once per route from the public OSRM server and cached; straight lines are used until then.
 - Quiet by design: no log lines for normal polling, and only real changes are written to the history database.
+- If the API does not answer, the integration still starts and uses the last schedule it fetched; it tries again every 30 minutes and shows a repair notice after a day. From November to February the trucks do not run and the API does not answer at all: the status is `off_season`, it asks only every 6 hours and raises no notice. Schedules come back in March.
 
 Schedules are interpreted in Finnish time regardless of the Home Assistant time zone.
 

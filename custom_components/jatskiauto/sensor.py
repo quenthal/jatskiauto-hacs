@@ -92,13 +92,19 @@ class NextVisitSensor(JatskiautoEntity[RouteDataCoordinator], SensorEntity):
         super().__init__(coordinator, "next_visit")
 
     @property
+    def available(self) -> bool:
+        """The schedule is published for the season: the last good copy stays valid while the API is down."""
+        return self.coordinator.data is not None
+
+    @property
     def native_value(self) -> datetime | None:
-        target = self.coordinator.data.target
+        target = self.coordinator.data.target if self.coordinator.data else None
         return next_visit(target, dt_util.now()) if target else None
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        target = self.coordinator.data.target
+        target = self.coordinator.data.target if self.coordinator.data else None
+        fetched = self.coordinator.fetched_at
         if not target:
             return {"stop_found": False}
         now = dt_util.now(SCHEDULE_TZ)
@@ -109,4 +115,6 @@ class NextVisitSensor(JatskiautoEntity[RouteDataCoordinator], SensorEntity):
             "stop_number": target.index + 1,
             "upcoming_visits": [f"{s['date']} {s['time']}" for s in upcoming],
             "season_visit_count": len(target.schedules),
+            "schedule_updated": dt_util.as_local(fetched).date().isoformat() if fetched else None,
+            "schedule_update_ok": self.coordinator.last_update_success,
         }

@@ -32,3 +32,7 @@ NEAREST_STOP_COUNT: Final = 10
 
 # Published schedules are Finnish local time, whatever the Home Assistant time zone is.
 SCHEDULE_TZ: Final = ZoneInfo("Europe/Helsinki")
+
+# The trucks run from March to September; outside that the public API answers
+# with errors and the customer view is offline. Failures then are not an outage.
+OFF_SEASON_MONTHS: Final = frozenset({11, 12, 1, 2})

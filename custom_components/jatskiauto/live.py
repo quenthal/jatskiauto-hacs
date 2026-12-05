@@ -37,6 +37,7 @@ from .const import (
     DOMAIN,
     SCHEDULE_TZ,
 )
+from .coordinator import in_off_season, season_start
 from .estimate import Estimate, estimate_arrival
 from .feed import DeviceFeed
 from .geometry import fill_legs
@@ -55,11 +56,14 @@ POLL_NEAR = 20
 POLL_APPROACHING = 10
 POLL_ARRIVED = 20
 POLL_STALE = 60
+NO_SCHEDULE_RECHECK = timedelta(minutes=30)
 
 STATUS_NO_VISITS = "no_visits"
 STATUS_SCHEDULED = "scheduled"
 STATUS_SEARCHING = "searching"
+STATUS_OFF_SEASON = "off_season"
 STATUSES = [
+    STATUS_OFF_SEASON,
     STATUS_NO_VISITS,
     STATUS_SCHEDULED,
     STATUS_SEARCHING,
@@ -274,7 +278,17 @@ class LiveCoordinator(DataUpdateCoordinator[LiveState]):
         self._cancel_wake()
         self.update_interval = None
         route = self.route.data
-        target = route.target if route else None
+        if route is None:
+            # No schedule yet: normal in the winter break, otherwise an outage.
+            # Retried when the route coordinator updates.
+            if in_off_season(dt_util.utcnow()):
+                # Re-evaluate when the season starts, even if fetches keep failing.
+                self._wake_at(season_start(dt_util.now(SCHEDULE_TZ)))
+                return LiveState(STATUS_OFF_SEASON)
+            # Look again later (no API call here), e.g. to notice the winter break starting.
+            self.update_interval = NO_SCHEDULE_RECHECK
+            raise UpdateFailed("no schedule data yet")
+        target = route.target
         now = dt_util.now(SCHEDULE_TZ)
         if target is None:
             return LiveState(STATUS_NO_VISITS)

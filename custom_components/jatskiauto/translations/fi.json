@@ -79,6 +79,7 @@
       "status": {
         "name": "Tila",
         "state": {
+          "off_season": "Talvitauko",
           "no_visits": "Ei tulevia käyntejä",
           "scheduled": "Aikataulussa",
           "searching": "Etsitään autoa",
@@ -135,6 +136,10 @@
     "stop_missing": {
       "title": "Seurattua jätskiauton pysäkkiä ei löydy",
       "description": "Pysäkki {stop} ei ole enää reitillä {route}; reitti on ehkä muuttunut uudelle kaudelle. Poista tämä Jätskiauto-merkintä ja lisää se uudelleen uudella pysäkillä."
+    },
+    "api_unavailable": {
+      "title": "Paikannuspalvelun rajapinta ei vastaa",
+      "description": "Tämän pysäkin aikatauluja ei ole saatu haettua {since} jälkeen. Sillä välin käytetään viimeksi haettua aikataulua, ja integraatio yrittää uudelleen. Jos tilanne jatkuu, rajapinta tai data key on ehkä muuttunut."
     }
   }
 }
