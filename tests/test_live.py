@@ -32,6 +32,33 @@ class Truck:
         return AiohttpClientMockResponse(method, url, json={"features": [feature]})
 
 
+class EventLog:
+    """Events of the events entity in the order they happened.
+
+    Two events written in one update can reach a listener in either order, so
+    they are sorted by their own timestamp (the entity state).
+    """
+
+    def __init__(self, hass, entity_id, fresh_only=False):
+        self._items = []
+        self._fresh_only = fresh_only
+        self._entity_id = entity_id
+        hass.bus.async_listen("state_changed", self._on)
+
+    def _on(self, e):
+        new = e.data["new_state"]
+        if e.data["entity_id"] != self._entity_id or new is None or not new.attributes.get("event_type"):
+            return
+        when = dt_util.parse_datetime(new.state)
+        # Like the blueprint: only fresh events count; a state restored at startup is not one.
+        if self._fresh_only and abs((dt_util.utcnow() - when).total_seconds()) >= 10:
+            return
+        self._items.append((when, new.attributes["event_type"]))
+
+    def types(self):
+        return [t for _, t in sorted(self._items, key=lambda x: x[0])]
+
+
 def entity(hass, entry, platform, key):
     return er.async_get(hass).async_get_entity_id(platform, DOMAIN, f"{entry.entry_id}_{key}")
 
@@ -72,17 +99,11 @@ async def test_no_polling_outside_window_then_wakes(hass, aioclient_mock, freeze
 async def test_visit_from_start_to_passed(hass, aioclient_mock, freezer):
     freezer.move_to("2027-06-04 16:09:00+03:00")
     truck = Truck(aioclient_mock)
-    events = []
     entry = await setup(hass, aioclient_mock)
     event_id = entity(hass, entry, "event", "events")
     tracker_id = entity(hass, entry, "device_tracker", "truck")
     tracker_writes = []
-    def on_event(e):
-        new = e.data["new_state"]
-        if e.data["entity_id"] == event_id and new is not None and new.attributes.get("event_type"):
-            events.append(new.attributes["event_type"])
-
-    hass.bus.async_listen("state_changed", on_event)
+    log = EventLog(hass, event_id)
     hass.bus.async_listen("state_changed", lambda e: tracker_writes.append(e) if e.data["entity_id"] == tracker_id else None)
     live = entry.runtime_data.live
 
@@ -105,6 +126,7 @@ async def test_visit_from_start_to_passed(hass, aioclient_mock, freezer):
     assert hass.states.get(entity(hass, entry, "sensor", "status")).state == "passed"
     assert hass.states.get(entity(hass, entry, "binary_sensor", "within_threshold")).state == "off"
 
+    events = log.types()
     assert events[0] == "tracking_started"
     assert events.count("within_threshold") == 1
     assert events.index("within_threshold") < events.index("arrived") < events.index("passed")
@@ -168,26 +190,17 @@ async def test_restart_during_visit_does_not_repeat_notification(hass, aioclient
     freezer.move_to("2027-06-04 16:09:00+03:00")
     Truck(aioclient_mock)
     entry = await setup(hass, aioclient_mock, {CONF_NOTIFY_MINUTES: 60})
-    event_id = entity(hass, entry, "event", "events")
-    events = []
-
-    def on_event(e):
-        new = e.data["new_state"]
-        # Like the blueprint: only fresh events count; a state restored at startup is not one.
-        if e.data["entity_id"] == event_id and new is not None and new.attributes.get("event_type"):
-            if abs((dt_util.utcnow() - dt_util.parse_datetime(new.state)).total_seconds()) < 10:
-                events.append(new.attributes["event_type"])
-
-    hass.bus.async_listen("state_changed", on_event)
+    log = EventLog(hass, entity(hass, entry, "event", "events"), fresh_only=True)
     await step(hass, freezer, 61)
-    assert events == ["tracking_started", "within_threshold"]
+    assert log.types() == ["tracking_started", "within_threshold"]
     await step(hass, freezer, 30)  # visit state written; a restart takes a while
     assert hass_storage[f"jatskiauto.visit.{entry.entry_id}"]["data"]["fired"] == ["tracking_started", "within_threshold"]
 
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done(wait_background_tasks=True)
     await step(hass, freezer, 60)
-    assert "within_threshold" not in events[2:] and "tracking_started" not in events[2:]
+    later = log.types()[2:]
+    assert "within_threshold" not in later and "tracking_started" not in later
     assert hass.states.get(entity(hass, entry, "binary_sensor", "within_threshold")).state == "on"
     await hass.config_entries.async_unload(entry.entry_id)
 

@@ -9,7 +9,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry, async_
 
 from custom_components.jatskiauto.const import CONF_ROUTE_FILE, CONF_ROUTE_ID, CONF_STOP_INDEX, DOMAIN
 
-from .fake_api import API, DATA_KEY, mock_api
+from .fake_api import API, DATA_KEY, mock_api, mock_osrm
 
 DATA = {CONF_API_KEY: DATA_KEY, CONF_ROUTE_FILE: "9001", CONF_ROUTE_ID: "99_100_1", "route_name": "REITTI 99_100_1 pe", CONF_STOP_INDEX: 1, "stop_name": "Keksitie 1"}
 
@@ -18,7 +18,7 @@ async def setup(hass):
     entry = MockConfigEntry(domain=DOMAIN, unique_id="99_100_1_1", data=DATA, title="Keksitie 1 (99_100_1)")
     entry.add_to_hass(hass)
     await hass.config_entries.async_setup(entry.entry_id)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     return entry
 
 
@@ -203,6 +203,7 @@ async def test_empty_route_keeps_last_good_schedule(hass, aioclient_mock, freeze
     aioclient_mock.get(f"{API}/v1/public/route/search/", json={"features": []})
     aioclient_mock.get(f"{API}/v1/public/route/", json=[])
     aioclient_mock.get(f"{API}/v1/public/device/", json={"features": []})
+    mock_osrm(aioclient_mock)
     freezer.tick(timedelta(hours=12, minutes=1))
     async_fire_time_changed(hass)
     await hass.async_block_till_done(wait_background_tasks=True)
@@ -259,4 +260,45 @@ async def test_winter_break_clears_outage_notice_and_wakes_in_march(hass, aiocli
     async_fire_time_changed(hass)
     await hass.async_block_till_done()
     assert hass.states.get(status).state == "unavailable"
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+def _cache(entry_id, data):
+    return {"version": 1, "minor_version": 1, "key": f"jatskiauto.route.{entry_id}", "data": data}
+
+
+async def test_naive_cached_timestamp_is_ignored(hass, aioclient_mock, freezer, hass_storage):
+    from homeassistant.helpers import issue_registry as ir
+
+    freezer.move_to("2027-06-01 12:00:00+03:00")
+    entry = MockConfigEntry(domain=DOMAIN, unique_id="99_100_1_1", data=DATA, title="Keksitie 1 (99_100_1)")
+    hass_storage[f"jatskiauto.route.{entry.entry_id}"] = _cache(entry.entry_id, {"failing_since": "2027-05-01T12:00:00"})
+    aioclient_mock.get(f"{API}/v1/public/route/search/", status=500)
+    entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert entry.state is ConfigEntryState.LOADED
+    # The naive clock was dropped: a fresh 24 h clock, no notice yet...
+    issue_id = f"api_unavailable_{entry.entry_id}"
+    assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is None
+    for _ in range(50):  # ...and the notice works normally after 25 h.
+        freezer.tick(timedelta(minutes=30))
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+    assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is not None
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_outage_clock_from_before_winter_starts_over(hass, aioclient_mock, freezer, hass_storage):
+    """HA was off from an October outage to March: no instant notice in March."""
+    from homeassistant.helpers import issue_registry as ir
+
+    freezer.move_to("2027-03-02 12:00:00+02:00")
+    entry = MockConfigEntry(domain=DOMAIN, unique_id="99_100_1_1", data=DATA, title="Keksitie 1 (99_100_1)")
+    hass_storage[f"jatskiauto.route.{entry.entry_id}"] = _cache(entry.entry_id, {"failing_since": "2026-10-20T10:00:00+00:00"})
+    aioclient_mock.get(f"{API}/v1/public/route/search/", status=500)
+    entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert ir.async_get(hass).async_get_issue(DOMAIN, f"api_unavailable_{entry.entry_id}") is None
     await hass.config_entries.async_unload(entry.entry_id)

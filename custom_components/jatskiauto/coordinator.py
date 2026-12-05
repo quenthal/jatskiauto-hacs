@@ -48,6 +48,24 @@ def season_start(now: datetime) -> datetime:
     return day
 
 
+def crosses_off_season(start: datetime, now: datetime) -> bool:
+    """True if any off-season month lies between start and now."""
+    month = start.astimezone(SCHEDULE_TZ).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    while month <= now:
+        if month.month in OFF_SEASON_MONTHS:
+            return True
+        month = (month + timedelta(days=32)).replace(day=1)
+    return False
+
+
+def _aware(value: str) -> datetime:
+    """Parse a cached timestamp; naive ones are rejected as invalid."""
+    parsed = datetime.fromisoformat(value)
+    if parsed.tzinfo is None:
+        raise ValueError("naive timestamp")
+    return parsed
+
+
 def route_cache_key(entry_id: str) -> str:
     return f"{DOMAIN}.route.{entry_id}"
 
@@ -97,11 +115,11 @@ class RouteDataCoordinator(DataUpdateCoordinator[RouteData]):
             return
         try:
             if cached.get("failing_since"):
-                self._failing_since = datetime.fromisoformat(cached["failing_since"])
+                self._failing_since = _aware(cached["failing_since"])
             if cached.get("stops"):
                 stops = [Stop(**s) for s in cached["stops"]]
                 data = RouteData(stops, int(cached["stop_index"]))
-                fetched_at = datetime.fromisoformat(cached["fetched_at"])
+                fetched_at = _aware(cached["fetched_at"])
             else:
                 return
         except (KeyError, TypeError, ValueError):
@@ -132,7 +150,8 @@ class RouteDataCoordinator(DataUpdateCoordinator[RouteData]):
                 ir.async_delete_issue(self.hass, DOMAIN, issue_id)
                 self._save_cache()
                 raise
-            if self._failing_since is None:
+            if self._failing_since is None or crosses_off_season(self._failing_since, now):
+                # A clock from before the winter break (e.g. HA was off all winter) starts over.
                 self._failing_since = now
                 self._save_cache()  # the outage clock survives restarts
             self.update_interval = ROUTE_RETRY
