@@ -105,7 +105,7 @@ async def test_notice_after_a_day_of_failures_in_season(hass, aioclient_mock, fr
     await hass.config_entries.async_unload(entry.entry_id)
 
 
-async def test_winter_break_is_quiet(hass, aioclient_mock, freezer):
+async def test_winter_break_is_quiet(hass, aioclient_mock, freezer, caplog):
     """Nov-Feb the API answers with errors: no notice, rare retries, status 'off_season'."""
     from homeassistant.helpers import issue_registry as ir
 
@@ -123,6 +123,31 @@ async def test_winter_break_is_quiet(hass, aioclient_mock, freezer):
     assert calls <= 14
     status = er.async_get(hass).async_get_entity_id("sensor", DOMAIN, f"{entry.entry_id}_status")
     assert hass.states.get(status).state == "off_season"
+    # The closed API in winter is expected: nothing in the error log.
+    assert "Error fetching jatskiauto" not in caplog.text
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_winter_keeps_last_schedule_without_errors(hass, aioclient_mock, freezer, caplog):
+    """A schedule fetched in October stays visible all winter while the API answers 403."""
+    freezer.move_to("2026-10-31 12:00:00+02:00")
+    mock_api(aioclient_mock)
+    entry = await setup(hass)
+    next_visit = er.async_get(hass).async_get_entity_id("sensor", DOMAIN, f"{entry.entry_id}_next_visit")
+    assert hass.states.get(next_visit).state == "2027-06-04T14:05:00+00:00"
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(f"{API}/v1/public/route/search/", status=403, text="Forbidden (X)")
+    aioclient_mock.get(f"{API}/v1/public/device/", status=403, text="Forbidden (X)")
+    mock_osrm(aioclient_mock)
+    freezer.move_to("2026-12-12 21:03:00+02:00")
+    for _ in range(3):
+        freezer.tick(timedelta(hours=12))
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+    state = hass.states.get(next_visit)
+    assert state.state == "2027-06-04T14:05:00+00:00"
+    assert state.attributes["schedule_update_ok"] is False
+    assert "Error fetching jatskiauto" not in caplog.text
     await hass.config_entries.async_unload(entry.entry_id)
 
 

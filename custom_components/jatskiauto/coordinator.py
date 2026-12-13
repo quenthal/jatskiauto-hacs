@@ -103,6 +103,8 @@ class RouteDataCoordinator(DataUpdateCoordinator[RouteData]):
         self.client = client
         self._cache: Store[dict[str, Any]] = Store(hass, 1, route_cache_key(entry.entry_id))
         self.fetched_at: datetime | None = None
+        # Whether the last fetch worked; in the winter break a failure is not reported as one.
+        self.fetch_ok = True
         self._failing_since: datetime | None = None
 
     async def async_restore_cache(self) -> None:
@@ -137,19 +139,23 @@ class RouteDataCoordinator(DataUpdateCoordinator[RouteData]):
             )
         self._cache.async_delay_save(lambda: snapshot, 5)
 
-    async def _async_update_data(self) -> RouteData:
+    async def _async_update_data(self) -> RouteData | None:
         issue_id = f"api_unavailable_{self.config_entry.entry_id}"
         try:
             data = await self._fetch()
-        except UpdateFailed:
+        except UpdateFailed as err:
             now = dt_util.utcnow()
+            self.fetch_ok = False
             if in_off_season(now):
-                # The winter break is not an outage: forget any outage clock and notice.
+                # The winter break is not an outage: forget any outage clock and notice,
+                # and do not report a failure (Home Assistant would log it as an error).
+                # Keep the last good schedule, if there is one.
+                _LOGGER.debug("Schedule not available in the winter break: %s", err)
                 self._failing_since = None
                 self.update_interval = ROUTE_RETRY_OFF_SEASON
                 ir.async_delete_issue(self.hass, DOMAIN, issue_id)
                 self._save_cache()
-                raise
+                return self.data
             if self._failing_since is None or crosses_off_season(self._failing_since, now):
                 # A clock from before the winter break (e.g. HA was off all winter) starts over.
                 self._failing_since = now
@@ -167,6 +173,7 @@ class RouteDataCoordinator(DataUpdateCoordinator[RouteData]):
                 )
             raise
         self._failing_since = None
+        self.fetch_ok = True
         self.update_interval = ROUTE_REFRESH
         ir.async_delete_issue(self.hass, DOMAIN, issue_id)
         self.fetched_at = dt_util.utcnow()

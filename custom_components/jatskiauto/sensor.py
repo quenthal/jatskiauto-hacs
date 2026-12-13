@@ -116,5 +116,5 @@ class NextVisitSensor(JatskiautoEntity[RouteDataCoordinator], SensorEntity):
             "upcoming_visits": [f"{s['date']} {s['time']}" for s in upcoming],
             "season_visit_count": len(target.schedules),
             "schedule_updated": dt_util.as_local(fetched).date().isoformat() if fetched else None,
-            "schedule_update_ok": self.coordinator.last_update_success,
+            "schedule_update_ok": self.coordinator.fetch_ok,
         }
